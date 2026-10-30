@@ -35,15 +35,15 @@ type Node struct {
 // 模式配置参数
 type ModeConfig struct {
 	Name            string
-	IsProvider      bool   // ★ 0号：ShellClash专用 (只输出节点)
-	IsMini          bool   
-	IsFull          bool   
-	IsNoReject      bool   
-	UseAdblockPlus  bool   
-	AutoGroupType   string 
-	UseCountryGroup bool   
-	TargetNetflix   string 
-	TargetGoogle    string 
+	IsProvider      bool // ★ 0号：ShellClash专用 (只输出节点)
+	IsMini          bool
+	IsFull          bool
+	IsNoReject      bool
+	UseAdblockPlus  bool
+	AutoGroupType   string
+	UseCountryGroup bool
+	TargetNetflix   string
+	TargetGoogle    string
 }
 
 // 规则源 (ACL4SSR)
@@ -76,13 +76,13 @@ func main() {
 
 	outputFile := "config.yaml"
 	var nodes []Node
-	
+
 	scanner := bufio.NewScanner(os.Stdin)
 
 	fmt.Println("=============================================================================")
-	fmt.Println("          SS/VLESS/Hy2 转 Clash (v1.2 终极版)")
+	fmt.Println("       SS/VLESS/Hy2 转 Clash (带 GCP-Fallback 自动故障转移)")
 	fmt.Println("=============================================================================")
-	
+
 	// --- 1. 读取链接 ---
 	fmt.Println(">>> 步骤1: 请粘贴链接 (支持 ss:// vless:// hy2://)")
 	fmt.Println("    (支持多行，粘贴完毕后输入 ok 并回车)")
@@ -93,9 +93,10 @@ func main() {
 		if strings.ToLower(line) == "ok" || strings.ToLower(line) == "done" {
 			break
 		}
-		if line == "" { continue }
-		
-		// 自动识别协议
+		if line == "" {
+			continue
+		}
+
 		if strings.HasPrefix(line, "vless://") {
 			node, err := parseVless(line)
 			if err != nil {
@@ -135,14 +136,12 @@ func main() {
 	// --- 3. 选择模式 ---
 	modeIndex := showMenu(scanner)
 	config := getModeConfig(modeIndex)
-	
+
 	fmt.Printf("\n🚀 正在生成 [%s] ...\n", config.Name)
-	
+
 	if config.IsProvider {
 		fmt.Println("ℹ️  Provider 模式：仅生成节点列表。")
-		fmt.Println("👉 请将生成的文件导入 ShellClash，然后在菜单里选择【规则模板】(如 DustinWin)。")
 	} else {
-		// 复杂模式
 		if customRules != "" {
 			fmt.Println("ℹ️  检测到自定义规则，将智能剔除 ACL4SSR 在线规则的重复项...")
 		} else {
@@ -160,27 +159,33 @@ func main() {
 	} else {
 		fmt.Println("=============================================================================")
 		fmt.Printf("✅ 成功！已生成文件: %s\n", outputFile)
-		if config.IsProvider {
-			fmt.Println("★ 文件类型：Provider (仅节点，供 ShellClash 在线规则使用)")
-		} else {
-			fmt.Println("★ 文件类型：ACL4SSR 完整配置 (含分流规则)")
-		}
 		fmt.Println("=============================================================================")
 	}
-	
+
 	pause(scanner)
 }
 
 func readCustomRules(scanner *bufio.Scanner) string {
 	fmt.Println("\n>>> 步骤2: 请粘贴自定义规则")
-	fmt.Println("    (如果是模式 0，此步骤会被忽略，直接输 ok)")
-	fmt.Println("    -----------------------------------------------------------------------------")
+	fmt.Println("    (注意：如果规则目标写的是 gcp-tw，程序会自动转接为 GCP-Fallback)")
+	fmt.Println("    (粘贴完毕后输入 ok 并回车)")
+	fmt.Println("-----------------------------------------------------------------------------")
 
 	var sb strings.Builder
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if strings.ToLower(line) == "ok" || strings.ToLower(line) == "done" { break }
-		if line == "" { continue }
+		if strings.ToLower(line) == "ok" || strings.ToLower(line) == "done" {
+			break
+		}
+		if line == "" {
+			continue
+		}
+
+		// 自动把指向单独 gcp-tw 的规则重定向到故障转移组
+		if strings.HasSuffix(line, ",gcp-tw") {
+			line = strings.TrimSuffix(line, ",gcp-tw") + ",GCP-Fallback"
+		}
+
 		sb.WriteString("  " + line + "\n")
 	}
 	return sb.String()
@@ -189,9 +194,7 @@ func readCustomRules(scanner *bufio.Scanner) string {
 func showMenu(scanner *bufio.Scanner) int {
 	fmt.Println("\n>>> 步骤3: 请选择模式:")
 	fmt.Println("-----------------------------------------------------------------------------")
-	fmt.Println(" [0]  ★ ShellClash 专用源 (Provider) - 推荐")
-	fmt.Println("      说明：只生成 proxies 列表，给 ShellClash 导入后配合 DustinWin 规则使用。")
-	fmt.Println("-----------------------------------------------------------------------------")
+	fmt.Println(" [0]  ★ ShellClash 专用源 (Provider)")
 	fmt.Println(" [1]  ACL4SSR_Online 默认版")
 	fmt.Println(" [2]  ACL4SSR_Online_AdblockPlus 更多去广告")
 	fmt.Println(" [3]  ACL4SSR_Online_MultiCountry 多国分组")
@@ -214,10 +217,13 @@ func showMenu(scanner *bufio.Scanner) int {
 
 	if scanner.Scan() {
 		text := strings.TrimSpace(scanner.Text())
-		if text == "" { return 6 }
+		if text == "" {
+			return 6
+		}
 		val, err := strconv.Atoi(text)
-		if err == nil { return 6 }
-		if val >= 0 && val <= 17 { return val }
+		if err == nil && val >= 0 && val <= 17 {
+			return val
+		}
 		return 6
 	}
 	return 6
@@ -228,24 +234,65 @@ func getModeConfig(mode int) ModeConfig {
 	switch mode {
 	case 0:
 		c.Name = "ShellClash Provider (纯节点)"
-		c.IsProvider = true // ★ 仅输出 proxies
-	case 1: c.Name = "ACL4SSR_Online 默认版"
-	case 2: c.Name = "ACL4SSR_Online_AdblockPlus"; c.UseAdblockPlus = true
-	case 3: c.Name = "ACL4SSR_Online_MultiCountry"; c.UseCountryGroup = true
-	case 4: c.Name = "ACL4SSR_Online_NoAuto"; c.AutoGroupType = "select"
-	case 5: c.Name = "ACL4SSR_Online_NoReject"; c.IsNoReject = true
-	case 6: c.Name = "ACL4SSR_Online_Mini"; c.IsMini = true
-	case 7: c.Name = "ACL4SSR_Online_Mini_AdblockPlus"; c.IsMini = true; c.UseAdblockPlus = true
-	case 8: c.Name = "ACL4SSR_Online_Mini_NoAuto"; c.IsMini = true; c.AutoGroupType = "select"
-	case 9: c.Name = "ACL4SSR_Online_Mini_Fallback"; c.IsMini = true; c.AutoGroupType = "fallback"
-	case 10: c.Name = "ACL4SSR_Online_Mini_MultiMode"; c.IsMini = true; c.AutoGroupType = "all"
-	case 11: c.Name = "ACL4SSR_Online_Mini_MultiCountry"; c.IsMini = true; c.UseCountryGroup = true
-	case 12: c.Name = "ACL4SSR_Online_Full"; c.IsFull = true
-	case 13: c.Name = "ACL4SSR_Online_Full_MultiMode"; c.IsFull = true; c.AutoGroupType = "all"
-	case 14: c.Name = "ACL4SSR_Online_Full_NoAuto"; c.IsFull = true; c.AutoGroupType = "select"
-	case 15: c.Name = "ACL4SSR_Online_Full_AdblockPlus"; c.IsFull = true; c.UseAdblockPlus = true
-	case 16: c.Name = "ACL4SSR_Online_Full_Netflix"; c.IsFull = true
-	case 17: c.Name = "ACL4SSR_Online_Full_Google"; c.IsFull = true
+		c.IsProvider = true
+	case 1:
+		c.Name = "ACL4SSR_Online 默认版"
+	case 2:
+		c.Name = "ACL4SSR_Online_AdblockPlus"
+		c.UseAdblockPlus = true
+	case 3:
+		c.Name = "ACL4SSR_Online_MultiCountry"
+		c.UseCountryGroup = true
+	case 4:
+		c.Name = "ACL4SSR_Online_NoAuto"
+		c.AutoGroupType = "select"
+	case 5:
+		c.Name = "ACL4SSR_Online_NoReject"
+		c.IsNoReject = true
+	case 6:
+		c.Name = "ACL4SSR_Online_Mini"
+		c.IsMini = true
+	case 7:
+		c.Name = "ACL4SSR_Online_Mini_AdblockPlus"
+		c.IsMini = true
+		c.UseAdblockPlus = true
+	case 8:
+		c.Name = "ACL4SSR_Online_Mini_NoAuto"
+		c.IsMini = true
+		c.AutoGroupType = "select"
+	case 9:
+		c.Name = "ACL4SSR_Online_Mini_Fallback"
+		c.IsMini = true
+		c.AutoGroupType = "fallback"
+	case 10:
+		c.Name = "ACL4SSR_Online_Mini_MultiMode"
+		c.IsMini = true
+		c.AutoGroupType = "all"
+	case 11:
+		c.Name = "ACL4SSR_Online_Mini_MultiCountry"
+		c.IsMini = true
+		c.UseCountryGroup = true
+	case 12:
+		c.Name = "ACL4SSR_Online_Full"
+		c.IsFull = true
+	case 13:
+		c.Name = "ACL4SSR_Online_Full_MultiMode"
+		c.IsFull = true
+		c.AutoGroupType = "all"
+	case 14:
+		c.Name = "ACL4SSR_Online_Full_NoAuto"
+		c.IsFull = true
+		c.AutoGroupType = "select"
+	case 15:
+		c.Name = "ACL4SSR_Online_Full_AdblockPlus"
+		c.IsFull = true
+		c.UseAdblockPlus = true
+	case 16:
+		c.Name = "ACL4SSR_Online_Full_Netflix"
+		c.IsFull = true
+	case 17:
+		c.Name = "ACL4SSR_Online_Full_Google"
+		c.IsFull = true
 	default:
 		c.Name = "ACL4SSR_Online_Mini"
 		c.IsMini = true
@@ -257,10 +304,45 @@ func getModeConfig(mode int) ModeConfig {
 	return c
 }
 
+// 严格提取 GCP 系列按 TW -> JP -> SG 的顺序
+func getGCPFallbackNodes(nodes []Node) []string {
+	var gcpTw, gcpJp, gcpSg []string
+	var otherGcp []string
+
+	for _, n := range nodes {
+		nameLower := strings.ToLower(n.Name)
+		if strings.Contains(nameLower, "gcp") {
+			if strings.Contains(nameLower, "tw") || strings.Contains(nameLower, "taiwan") || strings.Contains(n.Name, "台湾") {
+				gcpTw = append(gcpTw, n.Name)
+			} else if strings.Contains(nameLower, "jp") || strings.Contains(nameLower, "japan") || strings.Contains(n.Name, "日本") {
+				gcpJp = append(gcpJp, n.Name)
+			} else if strings.Contains(nameLower, "sg") || strings.Contains(nameLower, "singapore") || strings.Contains(n.Name, "新加坡") {
+				gcpSg = append(gcpSg, n.Name)
+			} else {
+				otherGcp = append(otherGcp, n.Name)
+			}
+		}
+	}
+
+	var ordered []string
+	ordered = append(ordered, gcpTw...)
+	ordered = append(ordered, gcpJp...)
+	ordered = append(ordered, gcpSg...)
+	ordered = append(ordered, otherGcp...)
+
+	// 如果没有找到名字带 gcp 的节点，退化为使用所有节点
+	if len(ordered) == 0 {
+		for _, n := range nodes {
+			ordered = append(ordered, n.Name)
+		}
+	}
+	return ordered
+}
+
 func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 	var sb strings.Builder
 
-	// --- 0. 如果是 Provider 模式，只输出 proxies 块 ---
+	// --- 0. Provider 模式 ---
 	if c.IsProvider {
 		sb.WriteString("proxies:\n")
 		for _, n := range nodes {
@@ -269,7 +351,7 @@ func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 		return sb.String()
 	}
 
-	// --- 1. 基础头部 (Config模式) ---
+	// --- 1. 基础配置 ---
 	sb.WriteString("port: 7890\nsocks-port: 7891\nallow-lan: true\nmode: Rule\nlog-level: info\nexternal-controller: 127.0.0.1:9090\n")
 
 	// --- 2. 写入节点 ---
@@ -278,20 +360,23 @@ func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 		writeNode(&sb, n)
 	}
 
-	// --- 4. 复杂 ACL4SSR 模式逻辑 ---
+	// --- 3. 策略组生成 ---
 	countryGroups := map[string][]string{}
 	if c.UseCountryGroup {
 		countryGroups = classifyNodes(nodes)
 	}
 
+	fallbackNodeNames := getGCPFallbackNodes(nodes)
+
 	sb.WriteString("\nproxy-groups:\n")
 	sb.WriteString("  - name: 🚀 节点选择\n    type: select\n    proxies:\n")
+	sb.WriteString("      - GCP-Fallback\n") // 优先展示纯净的 GCP 转移组
 	if c.AutoGroupType == "all" {
 		sb.WriteString("      - ♻️ 自动选择\n      - 🔯 故障转移\n      - ⚖️ 负载均衡\n")
 	} else {
 		sb.WriteString("      - ♻️ 自动选择\n")
 	}
-	
+
 	if c.UseCountryGroup {
 		for _, name := range []string{"HK", "TW", "JP", "SG", "US", "Other"} {
 			if len(countryGroups[name]) > 0 {
@@ -299,7 +384,12 @@ func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 			}
 		}
 	}
-	for _, n := range nodes { sb.WriteString(fmt.Sprintf("      - %s\n", n.Name)) }
+	for _, n := range nodes {
+		sb.WriteString(fmt.Sprintf("      - %s\n", n.Name))
+	}
+
+	// 写入只包含 GCP 系列 (TW -> JP -> SG) 的 Fallback 组
+	writeFallbackGroup(&sb, "GCP-Fallback", fallbackNodeNames)
 
 	if c.AutoGroupType == "all" {
 		writeAutoGroup(&sb, "♻️ 自动选择", "url-test", nodes)
@@ -329,8 +419,9 @@ func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 	sb.WriteString("  - name: 🎯 全球直连\n    type: select\n    proxies:\n      - DIRECT\n      - 🚀 节点选择\n")
 	sb.WriteString("  - name: 🐟 漏网之鱼\n    type: select\n    proxies:\n      - 🚀 节点选择\n      - DIRECT\n")
 
+	// --- 4. 写入规则 ---
 	sb.WriteString("\nrules:\n")
-	
+
 	// 智能去重逻辑
 	exclusionMap := make(map[string]bool)
 	if customRules != "" {
@@ -348,7 +439,9 @@ func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 	processRule(&sb, rules[UrlLan], "🎯 全球直连", "", exclusionMap)
 	if !c.IsNoReject {
 		processRule(&sb, rules[UrlBanAD], "🛑 广告拦截", "", exclusionMap)
-		if c.UseAdblockPlus { processRule(&sb, rules[UrlBanProgramAD], "🛑 广告拦截", "", exclusionMap) }
+		if c.UseAdblockPlus {
+			processRule(&sb, rules[UrlBanProgramAD], "🛑 广告拦截", "", exclusionMap)
+		}
 	}
 	if !c.IsMini {
 		processRule(&sb, rules[UrlMicrosoft], "Ⓜ️ 微软服务", "", exclusionMap)
@@ -379,37 +472,50 @@ func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 
 func writeNode(sb *strings.Builder, n Node) {
 	if n.Type == "vless" {
-		sb.WriteString(fmt.Sprintf("  - {name: %s, server: %s, port: %s, type: vless, tls: true, packet-encoding: xudp, uuid: %s, servername: %s, host: %s, path: /, reality-opts: {public-key: %s, short-id: %s}, client-fingerprint: %s, skip-cert-verify: true, udp: true}\n",
+		sb.WriteString(fmt.Sprintf("  - {name: \"%s\", server: %s, port: %s, type: vless, tls: true, packet-encoding: xudp, uuid: %s, servername: %s, host: %s, path: /, reality-opts: {public-key: %s, short-id: %s}, client-fingerprint: %s, skip-cert-verify: true, udp: true}\n",
 			n.Name, n.Server, n.Port, n.UUID, n.ServerName, n.ServerName, n.PublicKey, n.ShortID, n.ClientFingerprint))
 	} else if n.Type == "hysteria2" {
 		skipCert := "false"
-		if n.SkipCertVerify { skipCert = "true" }
-		sb.WriteString(fmt.Sprintf("  - {name: %s, type: hysteria2, server: %s, port: %s, password: %s, sni: %s, skip-cert-verify: %s}\n",
+		if n.SkipCertVerify {
+			skipCert = "true"
+		}
+		sb.WriteString(fmt.Sprintf("  - {name: \"%s\", type: hysteria2, server: %s, port: %s, password: %s, sni: %s, skip-cert-verify: %s}\n",
 			n.Name, n.Server, n.Port, n.Password, n.ServerName, skipCert))
 	} else if n.Type == "ss" {
-		sb.WriteString(fmt.Sprintf("  - {name: %s, type: ss, server: %s, port: %s, cipher: %s, password: %s, udp: true}\n",
+		sb.WriteString(fmt.Sprintf("  - {name: \"%s\", type: ss, server: %s, port: %s, cipher: %s, password: %s, udp: true}\n",
 			n.Name, n.Server, n.Port, n.Cipher, n.Password))
+	}
+}
+
+func writeFallbackGroup(sb *strings.Builder, name string, nodeNames []string) {
+	sb.WriteString(fmt.Sprintf("  - name: %s\n    type: fallback\n", name))
+	sb.WriteString("    url: https://www.gstatic.com/generate_204\n    interval: 300\n    lazy: true\n")
+	sb.WriteString("    proxies:\n")
+	for _, n := range nodeNames {
+		sb.WriteString(fmt.Sprintf("      - %s\n", n))
 	}
 }
 
 func writeAutoGroup(sb *strings.Builder, name, gType string, nodes []Node) {
 	sb.WriteString(fmt.Sprintf("  - name: %s\n    type: %s\n", name, gType))
 	if gType != "select" {
-		sb.WriteString("    url: http://www.gstatic.com/generate_204\n    interval: 300\n    tolerance: 50\n")
+		sb.WriteString("    url: https://www.gstatic.com/generate_204\n    interval: 300\n    tolerance: 50\n")
 	}
 	sb.WriteString("    proxies:\n")
-	for _, n := range nodes { sb.WriteString(fmt.Sprintf("      - %s\n", n.Name)) }
+	for _, n := range nodes {
+		sb.WriteString(fmt.Sprintf("      - %s\n", n.Name))
+	}
 }
 
 func writeProxyGroup(sb *strings.Builder, name, gType string) {
 	sb.WriteString(fmt.Sprintf("  - name: %s\n    type: %s\n", name, gType))
-	sb.WriteString("    proxies:\n      - 🚀 节点选择\n      - ♻️ 自动选择\n      - 🎯 全球直连\n")
+	sb.WriteString("    proxies:\n      - 🚀 节点选择\n      - GCP-Fallback\n      - ♻️ 自动选择\n      - 🎯 全球直连\n")
 }
 
 func downloadRules() map[string]string {
 	urls := []string{
-		UrlLan, UrlBanAD, UrlBanProgramAD, UrlChinaDomain, UrlChinaIP, 
-		UrlProxyLite, UrlApple, UrlMicrosoft, UrlGoogle, UrlTelegram, 
+		UrlLan, UrlBanAD, UrlBanProgramAD, UrlChinaDomain, UrlChinaIP,
+		UrlProxyLite, UrlApple, UrlMicrosoft, UrlGoogle, UrlTelegram,
 		UrlNetflix, UrlMedia, UrlSteamCN, UrlGames, UrlOneDrive,
 	}
 	res := make(map[string]string)
@@ -435,17 +541,27 @@ func downloadRules() map[string]string {
 }
 
 func processRule(sb *strings.Builder, content, target, extra string, exclusionMap map[string]bool) {
-	if content == "" { return }
+	if content == "" {
+		return
+	}
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") { continue }
-		if idx := strings.Index(line, "#"); idx > 0 { line = strings.TrimSpace(line[:idx]) }
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
+			continue
+		}
+		if idx := strings.Index(line, "#"); idx > 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
 		parts := strings.Split(line, ",")
 		if len(parts) >= 2 {
-			if exclusionMap[strings.TrimSpace(strings.ToLower(parts[1]))] { continue }
+			if exclusionMap[strings.TrimSpace(strings.ToLower(parts[1]))] {
+				continue
+			}
 		}
 		if strings.Contains(line, ",") {
-			if len(parts) < 2 { continue }
+			if len(parts) < 2 {
+				continue
+			}
 			if extra != "" {
 				sb.WriteString(fmt.Sprintf("  - %s,%s,%s,%s\n", parts[0], parts[1], target, extra))
 			} else {
@@ -462,31 +578,44 @@ func processRule(sb *strings.Builder, content, target, extra string, exclusionMa
 }
 
 func classifyNodes(nodes []Node) map[string][]string {
-	groups := map[string][]string{ "HK": {}, "TW": {}, "JP": {}, "SG": {}, "US": {}, "Other": {} }
+	groups := map[string][]string{"HK": {}, "TW": {}, "JP": {}, "SG": {}, "US": {}, "Other": {}}
 	regHK := regexp.MustCompile(`(?i)(HK|Hong|Kong|香港|🇭🇰)`)
 	regTW := regexp.MustCompile(`(?i)(TW|Taiwan|台湾|🇹🇼)`)
 	regJP := regexp.MustCompile(`(?i)(JP|Japan|日本|🇯🇵)`)
 	regSG := regexp.MustCompile(`(?i)(SG|Singapore|新加坡|🦁|🇸🇬)`)
 	regUS := regexp.MustCompile(`(?i)(US|America|States|美国|🇺🇸)`)
 	for _, n := range nodes {
-		if regHK.MatchString(n.Name) { groups["HK"] = append(groups["HK"], n.Name)
-		} else if regTW.MatchString(n.Name) { groups["TW"] = append(groups["TW"], n.Name)
-		} else if regJP.MatchString(n.Name) { groups["JP"] = append(groups["JP"], n.Name)
-		} else if regSG.MatchString(n.Name) { groups["SG"] = append(groups["SG"], n.Name)
-		} else if regUS.MatchString(n.Name) { groups["US"] = append(groups["US"], n.Name)
-		} else { groups["Other"] = append(groups["Other"], n.Name) }
+		if regHK.MatchString(n.Name) {
+			groups["HK"] = append(groups["HK"], n.Name)
+		} else if regTW.MatchString(n.Name) {
+			groups["TW"] = append(groups["TW"], n.Name)
+		} else if regJP.MatchString(n.Name) {
+			groups["JP"] = append(groups["JP"], n.Name)
+		} else if regSG.MatchString(n.Name) {
+			groups["SG"] = append(groups["SG"], n.Name)
+		} else if regUS.MatchString(n.Name) {
+			groups["US"] = append(groups["US"], n.Name)
+		} else {
+			groups["Other"] = append(groups["Other"], n.Name)
+		}
 	}
 	return groups
 }
 
 func getCountryGroupName(code string) string {
 	switch code {
-	case "HK": return "🇭🇰 香港节点"
-	case "TW": return "🇹🇼 台湾节点"
-	case "JP": return "🇯🇵 日本节点"
-	case "SG": return "🇸🇬 新加坡节点"
-	case "US": return "🇺🇸 美国节点"
-	default: return "🏳️‍🌈 其他地区"
+	case "HK":
+		return "🇭🇰 香港节点"
+	case "TW":
+		return "🇹🇼 台湾节点"
+	case "JP":
+		return "🇯🇵 日本节点"
+	case "SG":
+		return "🇸🇬 新加坡节点"
+	case "US":
+		return "🇺🇸 美国节点"
+	default:
+		return "🏳️‍🌈 其他地区"
 	}
 }
 
@@ -514,42 +643,45 @@ func decodeBase64(s string) (string, error) {
 
 func parseSS(link string) (Node, error) {
 	u, err := url.Parse(link)
-	if err != nil { return Node{}, err }
-	
+	if err != nil {
+		return Node{}, err
+	}
+
 	name := u.Fragment
-	if name == "" { name = "ss" }
+	if name == "" {
+		name = "ss"
+	}
 	name, _ = url.QueryUnescape(name)
-	
+
 	var method, password string
 	userInfo := u.User.String()
-	
+
 	if userInfo != "" {
-		// 尝试将 User 信息进行 Base64 解码 (标准的 ss:// 往往是 base64(method:password)@host:port)
 		decoded, err := decodeBase64(userInfo)
 		if err == nil && strings.Contains(decoded, ":") {
 			parts := strings.SplitN(decoded, ":", 2)
 			method = parts[0]
 			password = parts[1]
 		} else {
-			// 不是 Base64，那就是明文的 method:password
 			method = u.User.Username()
 			p, ok := u.User.Password()
-			if ok { password = p }
+			if ok {
+				password = p
+			}
 		}
 	} else {
-		// 有时候整个 host 部分全是 base64，比如 ss://BASE64(method:pass@host:port)#name
 		decoded, err := decodeBase64(u.Host)
 		if err == nil && strings.Contains(decoded, "@") {
 			parts := strings.SplitN(decoded, "@", 2)
 			cred := parts[0]
 			serverInfo := parts[1]
-			
+
 			credParts := strings.SplitN(cred, ":", 2)
 			if len(credParts) == 2 {
 				method = credParts[0]
 				password = credParts[1]
 			}
-			
+
 			serverParts := strings.SplitN(serverInfo, ":", 2)
 			if len(serverParts) == 2 {
 				u.Host = serverParts[0] + ":" + serverParts[1]
@@ -571,39 +703,61 @@ func parseSS(link string) (Node, error) {
 
 func parseVless(link string) (Node, error) {
 	u, err := url.Parse(link)
-	if err != nil { return Node{}, err }
+	if err != nil {
+		return Node{}, err
+	}
 	query := u.Query()
 	name := u.Fragment
-	if name == "" { name = "vless" }
+	if name == "" {
+		name = "vless"
+	}
 	name, _ = url.QueryUnescape(name)
 	return Node{
-		Type: "vless",
-		Name: name, Server: u.Hostname(), Port: u.Port(), UUID: u.User.Username(),
-		ServerName: query.Get("sni"), PublicKey: query.Get("pbk"), ShortID: query.Get("sid"), ClientFingerprint: query.Get("fp"),
+		Type:              "vless",
+		Name:              name,
+		Server:            u.Hostname(),
+		Port:              u.Port(),
+		UUID:              u.User.Username(),
+		ServerName:        query.Get("sni"),
+		PublicKey:         query.Get("pbk"),
+		ShortID:           query.Get("sid"),
+		ClientFingerprint: query.Get("fp"),
 	}, nil
 }
 
 func parseHy2(link string) (Node, error) {
 	u, err := url.Parse(link)
-	if err != nil { return Node{}, err }
+	if err != nil {
+		return Node{}, err
+	}
 	query := u.Query()
-	
+
 	name := u.Fragment
-	if name == "" { name = "hy2" }
+	if name == "" {
+		name = "hy2"
+	}
 	name, _ = url.QueryUnescape(name)
-	
-	password := u.User.Username() 
+
+	password := u.User.Username()
 	if password == "" {
 		p, ok := u.User.Password()
-		if ok { password = p }
+		if ok {
+			password = p
+		}
 	}
-	
+
 	skipCert := false
-	if query.Get("insecure") == "1" { skipCert = true }
+	if query.Get("insecure") == "1" {
+		skipCert = true
+	}
 
 	return Node{
-		Type: "hysteria2",
-		Name: name, Server: u.Hostname(), Port: u.Port(), Password: password,
-		ServerName: query.Get("sni"), SkipCertVerify: skipCert,
+		Type:           "hysteria2",
+		Name:           name,
+		Server:         u.Hostname(),
+		Port:           u.Port(),
+		Password:       password,
+		ServerName:     query.Get("sni"),
+		SkipCertVerify: skipCert,
 	}, nil
 }
