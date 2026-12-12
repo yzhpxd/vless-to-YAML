@@ -39,6 +39,7 @@ type Node struct {
 	ShortID           string // Reality ShortID
 	ClientFingerprint string // fp
 	SkipCertVerify    bool   // insecure
+	SupportMLKEM      bool   // Reality X25519MLKEM768 (新版 Xray 服务端必需)
 }
 
 // 模式配置参数
@@ -84,6 +85,7 @@ func main() {
 
 	outputFile := "config.yaml"
 	var nodes []Node
+	nameCount := make(map[string]int)
 
 	scanner := bufio.NewScanner(os.Stdin)
 	// 扩大单行缓冲区至 1MB，防止粘贴超长节点链接时出现 token too long 错误
@@ -107,31 +109,37 @@ func main() {
 			continue
 		}
 
+		var node Node
+		var err error
+		var tag string
+
 		if strings.HasPrefix(line, "vless://") {
-			node, err := parseVless(line)
-			if err != nil {
-				fmt.Printf(" [VLESS错误] %v\n", err)
-			} else {
-				nodes = append(nodes, node)
-				fmt.Printf(" [VLESS | %s+%s] %s\n", node.Network, node.Security, node.Name)
-			}
+			node, err = parseVless(line)
+			tag = fmt.Sprintf("VLESS | %s+%s", node.Network, node.Security)
 		} else if strings.HasPrefix(line, "hy2://") || strings.HasPrefix(line, "hysteria2://") {
-			node, err := parseHy2(line)
-			if err != nil {
-				fmt.Printf(" [Hy2错误] %v\n", err)
-			} else {
-				nodes = append(nodes, node)
-				fmt.Printf(" [Hy2] %s\n", node.Name)
-			}
+			node, err = parseHy2(line)
+			tag = "Hy2"
 		} else if strings.HasPrefix(line, "ss://") {
-			node, err := parseSS(line)
-			if err != nil {
-				fmt.Printf(" [SS错误] %v\n", err)
-			} else {
-				nodes = append(nodes, node)
-				fmt.Printf(" [SS] %s\n", node.Name)
-			}
+			node, err = parseSS(line)
+			tag = "SS"
+		} else {
+			continue
 		}
+
+		if err != nil {
+			fmt.Printf(" [解析错误] %v\n", err)
+			continue
+		}
+
+		// 自动去重节点名称，避免 Mihomo 报 duplicate proxy name
+		origName := node.Name
+		nameCount[origName]++
+		if nameCount[origName] > 1 {
+			node.Name = fmt.Sprintf("%s_%d", origName, nameCount[origName])
+		}
+
+		nodes = append(nodes, node)
+		fmt.Printf(" [%s] %s\n", tag, node.Name)
 	}
 
 	if len(nodes) == 0 {
@@ -478,7 +486,7 @@ func writeNode(sb *strings.Builder, n Node) {
 		fields = append(fields, "type: vless")
 		fields = append(fields, fmt.Sprintf("server: %s", n.Server))
 		fields = append(fields, fmt.Sprintf("port: %s", n.Port))
-		fields = append(fields, fmt.Sprintf("uuid: %s", n.UUID))
+		fields = append(fields, fmt.Sprintf("uuid: \"%s\"", n.UUID))
 		fields = append(fields, "udp: true")
 		fields = append(fields, "packet-encoding: xudp")
 
@@ -492,7 +500,12 @@ func writeNode(sb *strings.Builder, n Node) {
 			if n.ServerName != "" {
 				fields = append(fields, fmt.Sprintf("servername: %s", n.ServerName))
 			}
-			fields = append(fields, fmt.Sprintf("reality-opts: {public-key: %s, short-id: %s}", n.PublicKey, n.ShortID))
+			// ★ 修复重点：public-key 和 short-id 强制加双引号，防止 0 开头或纯数字被 YAML 误解析
+			if n.SupportMLKEM {
+				fields = append(fields, fmt.Sprintf("reality-opts: {public-key: \"%s\", short-id: \"%s\", support-x25519mlkem768: true}", n.PublicKey, n.ShortID))
+			} else {
+				fields = append(fields, fmt.Sprintf("reality-opts: {public-key: \"%s\", short-id: \"%s\"}", n.PublicKey, n.ShortID))
+			}
 			if n.ClientFingerprint != "" {
 				fields = append(fields, fmt.Sprintf("client-fingerprint: %s", n.ClientFingerprint))
 			}
@@ -541,9 +554,9 @@ func writeNode(sb *strings.Builder, n Node) {
 				host = n.ServerName
 			}
 			if host != "" {
-				fields = append(fields, fmt.Sprintf("ws-opts: {path: %s, headers: {Host: %s}}", path, host))
+				fields = append(fields, fmt.Sprintf("ws-opts: {path: \"%s\", headers: {Host: %s}}", path, host))
 			} else {
-				fields = append(fields, fmt.Sprintf("ws-opts: {path: %s}", path))
+				fields = append(fields, fmt.Sprintf("ws-opts: {path: \"%s\"}", path))
 			}
 		case "httpupgrade":
 			fields = append(fields, "network: ws")
@@ -556,14 +569,14 @@ func writeNode(sb *strings.Builder, n Node) {
 				host = n.ServerName
 			}
 			if host != "" {
-				fields = append(fields, fmt.Sprintf("ws-opts: {path: %s, v2ray-http-upgrade: true, headers: {Host: %s}}", path, host))
+				fields = append(fields, fmt.Sprintf("ws-opts: {path: \"%s\", v2ray-http-upgrade: true, headers: {Host: %s}}", path, host))
 			} else {
-				fields = append(fields, fmt.Sprintf("ws-opts: {path: %s, v2ray-http-upgrade: true}", path))
+				fields = append(fields, fmt.Sprintf("ws-opts: {path: \"%s\", v2ray-http-upgrade: true}", path))
 			}
 		case "grpc":
 			fields = append(fields, "network: grpc")
 			if n.Path != "" {
-				fields = append(fields, fmt.Sprintf("grpc-opts: {grpc-service-name: %s}", n.Path))
+				fields = append(fields, fmt.Sprintf("grpc-opts: {grpc-service-name: \"%s\"}", n.Path))
 			}
 		default:
 			fields = append(fields, "network: tcp")
@@ -578,13 +591,13 @@ func writeNode(sb *strings.Builder, n Node) {
 		fields = append(fields, fmt.Sprintf("server: %s", n.Server))
 		fields = append(fields, fmt.Sprintf("port: %s", n.Port))
 		if n.Ports != "" {
-			fields = append(fields, fmt.Sprintf("ports: %s", n.Ports))
+			fields = append(fields, fmt.Sprintf("ports: \"%s\"", n.Ports))
 		}
-		fields = append(fields, fmt.Sprintf("password: %s", n.Password))
+		fields = append(fields, fmt.Sprintf("password: \"%s\"", n.Password))
 		if n.Obfs != "" {
 			fields = append(fields, fmt.Sprintf("obfs: %s", n.Obfs))
 			if n.ObfsPassword != "" {
-				fields = append(fields, fmt.Sprintf("obfs-password: %s", n.ObfsPassword))
+				fields = append(fields, fmt.Sprintf("obfs-password: \"%s\"", n.ObfsPassword))
 			}
 		}
 		sni := n.ServerName
@@ -600,7 +613,7 @@ func writeNode(sb *strings.Builder, n Node) {
 		sb.WriteString(fmt.Sprintf("  - {%s}\n", strings.Join(fields, ", ")))
 
 	} else if n.Type == "ss" {
-		sb.WriteString(fmt.Sprintf("  - {name: \"%s\", type: ss, server: %s, port: %s, cipher: %s, password: %s, udp: true}\n",
+		sb.WriteString(fmt.Sprintf("  - {name: \"%s\", type: ss, server: %s, port: %s, cipher: %s, password: \"%s\", udp: true}\n",
 			n.Name, n.Server, n.Port, n.Cipher, n.Password))
 	}
 }
@@ -875,6 +888,7 @@ func parseVless(link string) (Node, error) {
 		ShortID:           query.Get("sid"),
 		ClientFingerprint: fp,
 		SkipCertVerify:    skipCert,
+		SupportMLKEM:      query.Get("support-x25519mlkem768") == "true" || query.Get("support-x25519mlkem768") == "1",
 	}, nil
 }
 
