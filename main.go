@@ -22,10 +22,19 @@ type Node struct {
 	Name              string
 	Server            string
 	Port              string
+	Ports             string // Hy2 端口跳跃 (mport)
 	UUID              string // VLESS的UUID
 	Password          string // Hy2/SS的密码
+	Obfs              string // Hy2 混淆类型 (salamander)
+	ObfsPassword      string // Hy2 混淆密码
 	Cipher            string // SS的加密方式
+	Network           string // tcp, ws, httpupgrade, grpc
+	Security          string // reality, tls, none
 	ServerName        string // SNI
+	Host              string // WS/HTTPUpgrade Host
+	Path              string // WS/HTTPUpgrade Path 或 gRPC ServiceName
+	Flow              string // xtls-rprx-vision 等
+	ALPN              string // alpn
 	PublicKey         string // Reality公钥
 	ShortID           string // Reality ShortID
 	ClientFingerprint string // fp
@@ -66,7 +75,6 @@ const (
 )
 
 func main() {
-	// 防闪退
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Printf("程序发生错误: %v\n按回车退出...", r)
@@ -78,13 +86,15 @@ func main() {
 	var nodes []Node
 
 	scanner := bufio.NewScanner(os.Stdin)
+	// 扩大单行缓冲区至 1MB，防止粘贴超长节点链接时出现 token too long 错误
+	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
 
 	fmt.Println("=============================================================================")
-	fmt.Println("       SS/VLESS/Hy2 转 Clash (带 GCP-Fallback 自动故障转移)")
+	fmt.Println("   通用版 SS/VLESS(Reality/WS/HTTPUpgrade/gRPC)/Hy2 转 Clash (带 GCP-Fallback)")
 	fmt.Println("=============================================================================")
 
 	// --- 1. 读取链接 ---
-	fmt.Println(">>> 步骤1: 请粘贴链接 (支持 ss:// vless:// hy2://)")
+	fmt.Println(">>> 步骤1: 请粘贴链接 (支持 ss:// vless:// hy2:// hysteria2://)")
 	fmt.Println("    (支持多行，粘贴完毕后输入 ok 并回车)")
 	fmt.Println("-----------------------------------------------------------------------------")
 
@@ -103,7 +113,7 @@ func main() {
 				fmt.Printf(" [VLESS错误] %v\n", err)
 			} else {
 				nodes = append(nodes, node)
-				fmt.Printf(" [VLESS] %s\n", node.Name)
+				fmt.Printf(" [VLESS | %s+%s] %s\n", node.Network, node.Security, node.Name)
 			}
 		} else if strings.HasPrefix(line, "hy2://") || strings.HasPrefix(line, "hysteria2://") {
 			node, err := parseHy2(line)
@@ -181,9 +191,9 @@ func readCustomRules(scanner *bufio.Scanner) string {
 			continue
 		}
 
-		// 自动把指向单独 gcp-tw 的规则重定向到故障转移组
-		if strings.HasSuffix(line, ",gcp-tw") {
-			line = strings.TrimSuffix(line, ",gcp-tw") + ",GCP-Fallback"
+		// 兼容结尾带 ,no-resolve 的规则替换
+		if strings.Contains(line, ",gcp-tw") {
+			line = strings.ReplaceAll(line, ",gcp-tw", ",GCP-Fallback")
 		}
 
 		sb.WriteString("  " + line + "\n")
@@ -304,7 +314,6 @@ func getModeConfig(mode int) ModeConfig {
 	return c
 }
 
-// 严格提取 GCP 系列按 TW -> JP -> SG 的顺序
 func getGCPFallbackNodes(nodes []Node) []string {
 	var gcpTw, gcpJp, gcpSg []string
 	var otherGcp []string
@@ -330,7 +339,6 @@ func getGCPFallbackNodes(nodes []Node) []string {
 	ordered = append(ordered, gcpSg...)
 	ordered = append(ordered, otherGcp...)
 
-	// 如果没有找到名字带 gcp 的节点，退化为使用所有节点
 	if len(ordered) == 0 {
 		for _, n := range nodes {
 			ordered = append(ordered, n.Name)
@@ -342,7 +350,6 @@ func getGCPFallbackNodes(nodes []Node) []string {
 func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 	var sb strings.Builder
 
-	// --- 0. Provider 模式 ---
 	if c.IsProvider {
 		sb.WriteString("proxies:\n")
 		for _, n := range nodes {
@@ -351,16 +358,13 @@ func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 		return sb.String()
 	}
 
-	// --- 1. 基础配置 ---
 	sb.WriteString("port: 7890\nsocks-port: 7891\nallow-lan: true\nmode: Rule\nlog-level: info\nexternal-controller: 127.0.0.1:9090\n")
 
-	// --- 2. 写入节点 ---
 	sb.WriteString("\nproxies:\n")
 	for _, n := range nodes {
 		writeNode(&sb, n)
 	}
 
-	// --- 3. 策略组生成 ---
 	countryGroups := map[string][]string{}
 	if c.UseCountryGroup {
 		countryGroups = classifyNodes(nodes)
@@ -370,7 +374,7 @@ func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 
 	sb.WriteString("\nproxy-groups:\n")
 	sb.WriteString("  - name: 🚀 节点选择\n    type: select\n    proxies:\n")
-	sb.WriteString("      - GCP-Fallback\n") // 优先展示纯净的 GCP 转移组
+	sb.WriteString("      - GCP-Fallback\n")
 	if c.AutoGroupType == "all" {
 		sb.WriteString("      - ♻️ 自动选择\n      - 🔯 故障转移\n      - ⚖️ 负载均衡\n")
 	} else {
@@ -388,7 +392,6 @@ func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 		sb.WriteString(fmt.Sprintf("      - %s\n", n.Name))
 	}
 
-	// 写入只包含 GCP 系列 (TW -> JP -> SG) 的 Fallback 组
 	writeFallbackGroup(&sb, "GCP-Fallback", fallbackNodeNames)
 
 	if c.AutoGroupType == "all" {
@@ -419,10 +422,8 @@ func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 	sb.WriteString("  - name: 🎯 全球直连\n    type: select\n    proxies:\n      - DIRECT\n      - 🚀 节点选择\n")
 	sb.WriteString("  - name: 🐟 漏网之鱼\n    type: select\n    proxies:\n      - 🚀 节点选择\n      - DIRECT\n")
 
-	// --- 4. 写入规则 ---
 	sb.WriteString("\nrules:\n")
 
-	// 智能去重逻辑
 	exclusionMap := make(map[string]bool)
 	if customRules != "" {
 		sb.WriteString(customRules)
@@ -468,19 +469,136 @@ func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 	return sb.String()
 }
 
-// --- 辅助函数 ---
+// --- 核心改造：通用节点输出 ---
 
 func writeNode(sb *strings.Builder, n Node) {
 	if n.Type == "vless" {
-		sb.WriteString(fmt.Sprintf("  - {name: \"%s\", server: %s, port: %s, type: vless, tls: true, packet-encoding: xudp, uuid: %s, servername: %s, host: %s, path: /, reality-opts: {public-key: %s, short-id: %s}, client-fingerprint: %s, skip-cert-verify: true, udp: true}\n",
-			n.Name, n.Server, n.Port, n.UUID, n.ServerName, n.ServerName, n.PublicKey, n.ShortID, n.ClientFingerprint))
-	} else if n.Type == "hysteria2" {
-		skipCert := "false"
-		if n.SkipCertVerify {
-			skipCert = "true"
+		var fields []string
+		fields = append(fields, fmt.Sprintf("name: \"%s\"", n.Name))
+		fields = append(fields, "type: vless")
+		fields = append(fields, fmt.Sprintf("server: %s", n.Server))
+		fields = append(fields, fmt.Sprintf("port: %s", n.Port))
+		fields = append(fields, fmt.Sprintf("uuid: %s", n.UUID))
+		fields = append(fields, "udp: true")
+		fields = append(fields, "packet-encoding: xudp")
+
+		if n.Flow != "" {
+			fields = append(fields, fmt.Sprintf("flow: %s", n.Flow))
 		}
-		sb.WriteString(fmt.Sprintf("  - {name: \"%s\", type: hysteria2, server: %s, port: %s, password: %s, sni: %s, skip-cert-verify: %s}\n",
-			n.Name, n.Server, n.Port, n.Password, n.ServerName, skipCert))
+
+		// 1. 安全层处理 (reality / tls / none)
+		if n.Security == "reality" {
+			fields = append(fields, "tls: true")
+			if n.ServerName != "" {
+				fields = append(fields, fmt.Sprintf("servername: %s", n.ServerName))
+			}
+			fields = append(fields, fmt.Sprintf("reality-opts: {public-key: %s, short-id: %s}", n.PublicKey, n.ShortID))
+			if n.ClientFingerprint != "" {
+				fields = append(fields, fmt.Sprintf("client-fingerprint: %s", n.ClientFingerprint))
+			}
+		} else if n.Security == "tls" {
+			fields = append(fields, "tls: true")
+			sni := n.ServerName
+			if sni == "" {
+				sni = n.Server
+			}
+			fields = append(fields, fmt.Sprintf("servername: %s", sni))
+			if n.ClientFingerprint != "" {
+				fields = append(fields, fmt.Sprintf("client-fingerprint: %s", n.ClientFingerprint))
+			}
+			// 处理 ALPN（WebSocket 走 Caddy 反代强制推荐 http/1.1）
+			if n.ALPN != "" {
+				var alpnItems []string
+				for _, a := range strings.Split(n.ALPN, ",") {
+					a = strings.TrimSpace(a)
+					if a != "" {
+						alpnItems = append(alpnItems, a)
+					}
+				}
+				if len(alpnItems) > 0 {
+					fields = append(fields, fmt.Sprintf("alpn: [%s]", strings.Join(alpnItems, ", ")))
+				}
+			} else if n.Network == "ws" {
+				fields = append(fields, "alpn: [http/1.1]")
+			}
+			if n.SkipCertVerify {
+				fields = append(fields, "skip-cert-verify: true")
+			}
+		} else {
+			fields = append(fields, "tls: false")
+		}
+
+		// 2. 传输层处理 (ws / httpupgrade / grpc / tcp)
+		switch n.Network {
+		case "ws":
+			fields = append(fields, "network: ws")
+			path := n.Path
+			if path == "" {
+				path = "/"
+			}
+			host := n.Host
+			if host == "" {
+				host = n.ServerName
+			}
+			if host != "" {
+				fields = append(fields, fmt.Sprintf("ws-opts: {path: %s, headers: {Host: %s}}", path, host))
+			} else {
+				fields = append(fields, fmt.Sprintf("ws-opts: {path: %s}", path))
+			}
+		case "httpupgrade":
+			fields = append(fields, "network: ws")
+			path := n.Path
+			if path == "" {
+				path = "/"
+			}
+			host := n.Host
+			if host == "" {
+				host = n.ServerName
+			}
+			if host != "" {
+				fields = append(fields, fmt.Sprintf("ws-opts: {path: %s, v2ray-http-upgrade: true, headers: {Host: %s}}", path, host))
+			} else {
+				fields = append(fields, fmt.Sprintf("ws-opts: {path: %s, v2ray-http-upgrade: true}", path))
+			}
+		case "grpc":
+			fields = append(fields, "network: grpc")
+			if n.Path != "" {
+				fields = append(fields, fmt.Sprintf("grpc-opts: {grpc-service-name: %s}", n.Path))
+			}
+		default:
+			fields = append(fields, "network: tcp")
+		}
+
+		sb.WriteString(fmt.Sprintf("  - {%s}\n", strings.Join(fields, ", ")))
+
+	} else if n.Type == "hysteria2" {
+		var fields []string
+		fields = append(fields, fmt.Sprintf("name: \"%s\"", n.Name))
+		fields = append(fields, "type: hysteria2")
+		fields = append(fields, fmt.Sprintf("server: %s", n.Server))
+		fields = append(fields, fmt.Sprintf("port: %s", n.Port))
+		if n.Ports != "" {
+			fields = append(fields, fmt.Sprintf("ports: %s", n.Ports))
+		}
+		fields = append(fields, fmt.Sprintf("password: %s", n.Password))
+		if n.Obfs != "" {
+			fields = append(fields, fmt.Sprintf("obfs: %s", n.Obfs))
+			if n.ObfsPassword != "" {
+				fields = append(fields, fmt.Sprintf("obfs-password: %s", n.ObfsPassword))
+			}
+		}
+		sni := n.ServerName
+		if sni == "" {
+			sni = n.Server
+		}
+		fields = append(fields, fmt.Sprintf("sni: %s", sni))
+		if n.SkipCertVerify {
+			fields = append(fields, "skip-cert-verify: true")
+		} else {
+			fields = append(fields, "skip-cert-verify: false")
+		}
+		sb.WriteString(fmt.Sprintf("  - {%s}\n", strings.Join(fields, ", ")))
+
 	} else if n.Type == "ss" {
 		sb.WriteString(fmt.Sprintf("  - {name: \"%s\", type: ss, server: %s, port: %s, cipher: %s, password: %s, udp: true}\n",
 			n.Name, n.Server, n.Port, n.Cipher, n.Password))
@@ -712,16 +830,51 @@ func parseVless(link string) (Node, error) {
 		name = "vless"
 	}
 	name, _ = url.QueryUnescape(name)
+
+	network := strings.ToLower(query.Get("type"))
+	if network == "" {
+		network = "tcp"
+	}
+
+	security := strings.ToLower(query.Get("security"))
+	if security == "" {
+		security = "none"
+	}
+
+	path := query.Get("path")
+	if path == "" && network == "grpc" {
+		path = query.Get("serviceName")
+	}
+	if path != "" {
+		if unescaped, err := url.QueryUnescape(path); err == nil {
+			path = unescaped
+		}
+	}
+
+	fp := query.Get("fp")
+	if fp == "" {
+		fp = "chrome"
+	}
+
+	skipCert := query.Get("allowInsecure") == "1" || strings.ToLower(query.Get("allowInsecure")) == "true"
+
 	return Node{
 		Type:              "vless",
 		Name:              name,
 		Server:            u.Hostname(),
 		Port:              u.Port(),
 		UUID:              u.User.Username(),
+		Network:           network,
+		Security:          security,
 		ServerName:        query.Get("sni"),
+		Host:              query.Get("host"),
+		Path:              path,
+		Flow:              query.Get("flow"),
+		ALPN:              query.Get("alpn"),
 		PublicKey:         query.Get("pbk"),
 		ShortID:           query.Get("sid"),
-		ClientFingerprint: query.Get("fp"),
+		ClientFingerprint: fp,
+		SkipCertVerify:    skipCert,
 	}, nil
 }
 
@@ -740,23 +893,24 @@ func parseHy2(link string) (Node, error) {
 
 	password := u.User.Username()
 	if password == "" {
-		p, ok := u.User.Password()
-		if ok {
+		if p, ok := u.User.Password(); ok {
 			password = p
 		}
 	}
 
-	skipCert := false
-	if query.Get("insecure") == "1" {
-		skipCert = true
-	}
+	insecureVal := strings.ToLower(query.Get("insecure"))
+	allowInsecureVal := strings.ToLower(query.Get("allowInsecure"))
+	skipCert := insecureVal == "1" || insecureVal == "true" || allowInsecureVal == "1" || allowInsecureVal == "true"
 
 	return Node{
 		Type:           "hysteria2",
 		Name:           name,
 		Server:         u.Hostname(),
 		Port:           u.Port(),
+		Ports:          query.Get("mport"),
 		Password:       password,
+		Obfs:           query.Get("obfs"),
+		ObfsPassword:   query.Get("obfs-password"),
 		ServerName:     query.Get("sni"),
 		SkipCertVerify: skipCert,
 	}, nil
