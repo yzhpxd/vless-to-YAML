@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,7 +150,7 @@ func main() {
 	}
 
 	// --- 2. 读取自定义规则 ---
-	customRules := readCustomRules(scanner)
+	customRules := readCustomRules(scanner, nodes)
 
 	// --- 3. 选择模式 ---
 	modeIndex := showMenu(scanner)
@@ -183,9 +184,9 @@ func main() {
 	pause(scanner)
 }
 
-func readCustomRules(scanner *bufio.Scanner) string {
+func readCustomRules(scanner *bufio.Scanner, nodes []Node) string {
 	fmt.Println("\n>>> 步骤2: 请粘贴自定义规则")
-	fmt.Println("    (注意：如果规则目标写的是 gcp-tw，程序会自动转接为 GCP-Fallback)")
+	fmt.Println("    (注意：规则目标写节点名如 gcp-tw，会自动转接为 gcp-tw-自动：该节点不通时自动切同厂商其他节点)")
 	fmt.Println("    (粘贴完毕后输入 ok 并回车)")
 	fmt.Println("-----------------------------------------------------------------------------")
 
@@ -199,9 +200,20 @@ func readCustomRules(scanner *bufio.Scanner) string {
 			continue
 		}
 
-		// 兼容结尾带 ,no-resolve 的规则替换
-		if strings.Contains(line, ",gcp-tw") {
-			line = strings.ReplaceAll(line, ",gcp-tw", ",GCP-Fallback")
+		// 规则目标是节点名时，转接到该节点的自动故障转移组（兼容结尾带 ,no-resolve）
+		// 按名称长度从长到短替换，避免 gcp-tw 先于 gcp-tw-hy 被误替换
+		names := make([]string, 0, len(nodes))
+		for _, n := range nodes {
+			if len(sameProviderNodes(nodes, n)) > 1 {
+				names = append(names, n.Name)
+			}
+		}
+		sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
+		for _, name := range names {
+			line = strings.ReplaceAll(line, ","+name+",", ","+name+"-自动,")
+			if strings.HasSuffix(line, ","+name) {
+				line = strings.TrimSuffix(line, ","+name) + "," + name + "-自动"
+			}
 		}
 
 		sb.WriteString("  " + line + "\n")
@@ -322,6 +334,27 @@ func getModeConfig(mode int) ModeConfig {
 	return c
 }
 
+// providerOf 按节点名前缀判断厂商：gcp-tw -> gcp，aws-sg -> aws，华为-sg -> 华为
+func providerOf(name string) string {
+	lower := strings.ToLower(name)
+	if idx := strings.Index(lower, "-"); idx > 0 {
+		return lower[:idx]
+	}
+	return lower
+}
+
+// sameProviderNodes 返回故障转移顺序：节点自己排第一，后面是同厂商其他节点（保持输入顺序）
+func sameProviderNodes(nodes []Node, self Node) []string {
+	provider := providerOf(self.Name)
+	ordered := []string{self.Name}
+	for _, n := range nodes {
+		if n.Name != self.Name && providerOf(n.Name) == provider {
+			ordered = append(ordered, n.Name)
+		}
+	}
+	return ordered
+}
+
 func getGCPFallbackNodes(nodes []Node) []string {
 	var gcpTw, gcpJp, gcpSg []string
 	var otherGcp []string
@@ -397,10 +430,23 @@ func generateYaml(nodes []Node, c ModeConfig, customRules string) string {
 		}
 	}
 	for _, n := range nodes {
-		sb.WriteString(fmt.Sprintf("      - %s\n", n.Name))
+		if len(sameProviderNodes(nodes, n)) > 1 {
+			sb.WriteString(fmt.Sprintf("      - %s-自动\n", n.Name))
+		} else {
+			sb.WriteString(fmt.Sprintf("      - %s\n", n.Name))
+		}
 	}
 
 	writeFallbackGroup(&sb, "GCP-Fallback", fallbackNodeNames)
+
+	// 每个节点一个自动故障转移组：自己优先，不通自动切同厂商其他节点
+	// 例：gcp-tw-自动 = [gcp-tw, 其他 gcp 节点]；aws-sg-自动 = [aws-sg, 其他 aws 节点]
+	for _, n := range nodes {
+		partners := sameProviderNodes(nodes, n)
+		if len(partners) > 1 {
+			writeFallbackGroup(&sb, n.Name+"-自动", partners)
+		}
+	}
 
 	if c.AutoGroupType == "all" {
 		writeAutoGroup(&sb, "♻️ 自动选择", "url-test", nodes)
@@ -620,7 +666,7 @@ func writeNode(sb *strings.Builder, n Node) {
 
 func writeFallbackGroup(sb *strings.Builder, name string, nodeNames []string) {
 	sb.WriteString(fmt.Sprintf("  - name: %s\n    type: fallback\n", name))
-	sb.WriteString("    url: https://www.gstatic.com/generate_204\n    interval: 300\n    lazy: true\n")
+	sb.WriteString("    url: https://www.gstatic.com/generate_204\n    interval: 60\n    lazy: true\n")
 	sb.WriteString("    proxies:\n")
 	for _, n := range nodeNames {
 		sb.WriteString(fmt.Sprintf("      - %s\n", n))
